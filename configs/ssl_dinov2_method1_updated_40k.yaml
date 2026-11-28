@@ -1,0 +1,97 @@
+seed: 0
+amp: true
+model:
+  encoder: dinov2_vits14
+  output_stride: 16
+  pretrained: true
+  hub_dir: ./pretrained/dinov2
+  dinov2_weights: ./pretrained/dinov2_vits14_pretrain.pth
+data:
+  root: null
+  batch_size: 8
+  eval_batch_size: 1
+  num_workers: 4
+  scale_range:
+  - 0.5
+  - 2.0
+  overfit: 0
+optim:
+  lr: 5.0e-06
+  head_lr_mult: 40
+  momentum: 0.9
+  weight_decay: 0.01
+  poly_power: 0.9
+  name: adamw
+schedule:
+  max_iters: 150000
+  stop_iter: 40000
+  eval_interval: 5000
+  save_interval: 1000
+  log_interval: 50
+ssl:
+  t_hard: 0.5
+  t_soft: 0.9
+  lambda_u: 2.0
+  lambda_s: 1.0
+  unsup_pixels: all_gt
+  ema_max: 0.996
+  strong_aug: sigma
+  mix: cutmix
+  sam_root: ~/data/sam_masks
+  min_pixels: 260
+  mask_sigma: 2
+  object_transform:
+    max_angle: 30.0
+    scale_range:
+    - 0.75
+    - 1.25
+    flip_p: 0.5
+  gap_exclude:
+  - rover
+  gap_class_weights:
+    rock: 0.25
+    bedrock: 0.25
+  gt_class_weights:
+    rock: 2.0
+method1:
+  enabled: true
+  momentum: 0.99
+  alpha: 1.0
+  initial_threshold: 0.5
+  min_threshold: 0.4
+  max_threshold: 0.7
+  warmup_iters: 1000
+  variant: original
+save_dir: runs/ms34_method1_dinov2_40k
+trace_filter:
+  enabled: false
+continuation:
+  record_input_steps: 3
+pixel_reliability:
+  enabled: true
+reliability_protocol:
+  partition: configs/splits/method1_train_calibration.json
+  partition_sha256: 63b7faa42ff01e1f7a092132fedad4254131c7c006cf64f47758b1cd945d2232
+  calibration_start: 10000
+  calibration_interval: 5000
+  crop: 512
+  batch_size: 1
+  num_workers: 2
+  pixels_per_stratum: 32
+  fit:
+    max_iterations: 80
+    ridge: 0.001
+    min_images: 10
+    min_correct_samples: 128
+    min_incorrect_samples: 128
+    min_correct_images: 5
+    min_incorrect_images: 5
+  correct_retention: 0.95
+  bootstrap_samples: 400
+  apply: true
+  initial_weights_sha256: b938bf1bc15cd2ec0feacfe3a1bb553fe8ea9ca46a7e1d8d00217f29aef60cd9
+  policy: trace_precision
+  reference_start: 5000
+  trace_threshold: 0.65
+  cudnn_benchmark: true
+  cuda_memory_fraction: 0.7

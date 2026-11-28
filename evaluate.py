@@ -93,11 +93,21 @@ def save_results(metrics, out_dir):
             writer.writerow([c, round(metrics["IoU"][c], 2), round(metrics["Acc"][c], 2)]
                             + [round(metrics["subsets"][s][m][c], 2) for s in subsets for m in ("IoU", "Acc")])
 
+
+def checkpoint_weights(ckpt, weights=None):
+    if "model" in ckpt:
+        return ckpt["model"]
+    if weights in ("student", "teacher") and weights in ckpt:
+        return ckpt[weights]
+    raise ValueError("SSL training-state checkpoint requires --weights student or --weights teacher")
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--split", choices=["val", "test"], default="val")
     parser.add_argument("--out-dir")
+    parser.add_argument("--weights", choices=["student", "teacher"],
+                        help="select weights from an SSL last.pth training-state checkpoint")
     parser.add_argument("--full-res", action="store_true",
                         help="score whole images (batch size 1) instead of the paper's 1024 center crop")
     args = parser.parse_args()
@@ -107,7 +117,7 @@ if __name__ == "__main__":
 
     ckpt = torch.load(args.checkpoint, map_location=device)
     model = build_model({**ckpt.get("model_cfg", {}), "pretrained": False}).to(device)
-    model.load_state_dict(ckpt["model"])
+    model.load_state_dict(checkpoint_weights(ckpt, args.weights))
     # Changing config to fit the evaluation settings (full-res or crop). for ablation studies.
     _, val_loader, test_loader = get_dataloaders(eval_batch=1 if args.full_res else 4,
                                                  eval_crop=None if args.full_res else 1024,
