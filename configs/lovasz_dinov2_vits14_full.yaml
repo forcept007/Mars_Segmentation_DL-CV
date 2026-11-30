@@ -1,0 +1,4 @@
+# Method 4: CE + Lovász-softmax on DINOv2 ViT-S full (150k)
+base: lovasz_dinov2_vits14_short.yaml
+schedule:
+  max_iters: 150000
