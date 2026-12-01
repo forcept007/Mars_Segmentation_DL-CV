@@ -10,3 +10,5 @@ pyyaml
 tensorboard
 matplotlib>=3.11.2
 pillow>=12.3.0
+gradio>=6.0
+imageio[ffmpeg]>=2.30

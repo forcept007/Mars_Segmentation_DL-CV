@@ -232,3 +232,6 @@ results_from_ec2/
 # Demo: model checkpoints and cached predictions/videos
 demo/checkpoints/
 demo/cache/
+
+.claude/
+.idea/
