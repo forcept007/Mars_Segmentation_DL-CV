@@ -1,0 +1,36 @@
+# Curated test-split images for the gallery (picked by label content, see comments).
+samples:
+  - id: hard/1354ML0065700000600567E01_DXXX     # five classes in one crop
+    title: Mixed terrain
+  - id: easy/0410ML0016840310200940E01_DXXX     # diverse
+    title: Rocky slope
+  - id: hard/1434MR0070880040702718E01_DXXX     # diverse, hard subset
+    title: Hard scene
+  - id: hard/0395MR0016250070302174E01_DXXX     # diverse, hard subset
+    title: Bedrock and sand
+  - id: easy/0349MR0014180000301163E01_DXXX     # most rock pixels
+    title: Rock field
+  - id: easy/0303MR0012610350203853E01_DXXX     # rock
+    title: Scattered rocks
+  - id: easy/0318MR0013020660300673E01_DXXX     # most rover pixels
+    title: Rover deck
+  - id: hard/0066MR0002930420103319E01_DXXX     # rover, hard
+    title: Rover and terrain
+  - id: easy/0331MR0013420030301045E01_DXXX     # most wheel-trace pixels
+    title: Wheel tracks
+  - id: easy/0084MR0003720000104110E01_DXXX     # most hole pixels (drill hole)
+    title: Drill hole
+  - id: hard/0733MR0031450050403069E01_DXXX     # sand
+    title: Sand ripples
+  - id: hard/1450MR0071820040703165E01_DXXX     # sky above the horizon
+    title: Horizon
+
+# Mastcam mosaic sequences (rover parked, camera panning) played as "panorama sweep" videos
+# (frames ordered by filename = capture order, all splits).
+sequences:
+  - prefix: 0313MR001286
+    title: Sol 313 (171 frames)
+  - prefix: 0314MR001287
+    title: Sol 314 (103 frames)
+  - prefix: 0468ML001866
+    title: Sol 468 (98 frames)

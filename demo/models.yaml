@@ -1,0 +1,82 @@
+# Models offered in the demo. Paths are relative to the repo root.
+# A missing checkpoint is shown as a PLACEHOLDER (random-weight ResNet-50 DeepLabV3+) so the UI still works.
+# Any other .pth found under `checkpoint_dirs` is added automatically (runs/<run>/best.pth, demo/checkpoints/*.pth).
+checkpoint_dirs: [demo/checkpoints, runs]
+
+models:
+  dinov2_vitb14_short:
+    label: DINOv2 ViT-B/14
+    checkpoint: demo/checkpoints/dinov2_vitb14_short.pth
+    metrics: results/dinov2_vitb14_short/test/metrics.json
+    note: Self-supervised DINOv2 ViT-B/14 encoder fine-tuned with the DeepLabV3+ head (best model).
+  baseline_r50_full_1xHeadLR:
+    label: ResNet-50 full schedule
+    checkpoint: demo/checkpoints/baseline_r50_full_1xHeadLR.pth
+    metrics: results/baseline_r50_full_1xHeadLR/test/metrics.json
+    note: Supervised ResNet-50 baseline trained for the full 150k iterations with 1x head LR.
+  ssl_v4_student:
+    label: SSL v4 student
+    checkpoint: demo/checkpoints/ssl_v4_last.pth   # last.pth holds student + teacher; student at 40k = student_best
+    key: student
+    metrics: results/MS-24_ssl/v4_unsup_all_gt/eval/student_best/test/metrics.json
+    note: Teacher-student SSL with SAM-Mix; labeled pixels keep the ground truth as target.
+  ssl_v4_teacher_last:
+    label: SSL v4 teacher
+    checkpoint: demo/checkpoints/ssl_v4_last.pth
+    key: teacher
+    metrics: results/MS-24_ssl/v4_unsup_all_gt/eval/teacher_last/test/metrics.json
+    note: The EMA teacher of SSL v4 at step 40k (it produces the pseudo-labels during training).
+  baseline_r50_short:
+    label: ResNet-50 short (10x head LR)
+    checkpoint: demo/checkpoints/baseline_r50_short.pth
+    metrics: results/baseline_r50_short/test/metrics.json
+    note: First baseline, 40k iterations with a 10x head learning rate.
+  baseline_r50_short_1xHeadLR:
+    label: ResNet-50 short (1x head LR)
+    checkpoint: demo/checkpoints/baseline_r50_short_1xHeadLR.pth
+    metrics: results/baseline_r50_short_1xHeadLR/test/metrics.json
+    note: Same 40k schedule with a 1x head learning rate (B1 reference for the ablations).
+  abl_os8_short:
+    label: "Ablation: output stride 8"
+    checkpoint: demo/checkpoints/abl_os8_short.pth
+    metrics: results/abl_os8_short/test/metrics.json
+    note: B1 with output stride 8 instead of 16.
+  abl_marsnorm_short:
+    label: "Ablation: Mars normalization"
+    checkpoint: demo/checkpoints/abl_marsnorm_short.pth
+    metrics: results/abl_marsnorm_short/test/metrics.json
+    note: B1 normalized with S5Mars RGB statistics instead of ImageNet.
+  abl_noscale_short:
+    label: "Ablation: no random rescale"
+    checkpoint: demo/checkpoints/abl_noscale_short.pth
+    metrics: results/abl_noscale_short/test/metrics.json
+    note: B1 without random rescale augmentation.
+
+# Models listed first in the dropdowns; the first one is the default on every tab (Compare's model B is the second).
+headline: [ssl_v4_student, baseline_r50_full_1xHeadLR, dinov2_vitb14_short]
+
+# Order for the "Project Story" slider.
+evolution:
+  - baseline_r50_short
+  - baseline_r50_short_1xHeadLR
+  - abl_os8_short
+  - abl_marsnorm_short
+  - abl_noscale_short
+  - baseline_r50_full_1xHeadLR
+  - ssl_v4_student
+  - dinov2_vitb14_short
+
+# Model whose test confusion matrix decides how often each class shows up in the quiz.
+quiz_model: ssl_v4_student
+
+# Rule-based terrain-hazard badge on the near field (bottom part of each view), fractions of labelled pixels.
+traversability:
+  near_field: 0.5          # bottom fraction of the image that counts as "near ground"
+  caution:
+    sand: 0.25
+    rock: 0.10
+    hole: 0.01
+  no_go:
+    sand: 0.50
+    rock: 0.25
+    hole: 0.05
