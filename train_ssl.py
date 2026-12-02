@@ -17,7 +17,7 @@ from torch.utils.tensorboard import SummaryWriter
 import train
 from sam_mix import get_mix_loader, mix_batch
 
-from data import NUM_CLASSES, CLASSES, DATA_ROOT
+from data import NUM_CLASSES, CLASSES, DATA_ROOT, resolve_train_label_dir
 from evaluate import evaluate
 from models import build_model
 from method1 import (ClassAdaptiveThreshold, ConservativeClassThreshold, guard_logits,
@@ -113,10 +113,10 @@ def ssl_loss(student_weak: torch.Tensor, student_strong: torch.Tensor, teacher_w
     stats = {"unlabeled": torch.bincount(pseudo[unlabeled], minlength=num_classes),
              "hard": torch.bincount(pseudo[hard_mask], minlength=num_classes),
              "soft": torch.bincount(pseudo[soft_mask], minlength=num_classes),
-             "both": torch.bincount(pseudo[hard_mask & soft_mask], minlength=num_classes)}
+             "both": torch.bincount(pseudo[hard_mask & soft_mask], minlength=num_classes),
+             "blocked": blocked,
+             "labeled": torch.bincount(label[labeled], minlength=num_classes)}
 
-    if cfg.get("gap_exclude"):
-        stats["blocked"] = blocked
     stats.update(rejection_stats)
     if gt_weights:
         for name, labels, mask in (("gt_upweighted_weak", label, labeled),
@@ -133,7 +133,7 @@ def ssl_loss(student_weak: torch.Tensor, student_strong: torch.Tensor, teacher_w
 
 # ms-22 AugIN-σ. Augment Instance Normalization seeks to exchange either the mean
 # or standard deviation between two images, which generates augmented images for
-# more robust training. AugIN-μ exchanges the mean between images while AugIN-σ 
+# more robust training. AugIN-μ exchanges the mean between images while AugIN-σ
 # exchanges the standard deviation. Refer to equation (5) in the paper.
 def augin(x: torch.Tensor, mode: str, eps: float = 1e-6):
     # Set mode for augment instance normalization (sigma in the paper)
@@ -160,7 +160,7 @@ def augin(x: torch.Tensor, mode: str, eps: float = 1e-6):
     raise ValueError(f'Unkown AugIN mode: {mode!r}')
 
 def ema_momentum(iteration: int, ema_max: float = 0.996):
-    # iteration is how many optimizer steps training has taken so far. 
+    # iteration is how many optimizer steps training has taken so far.
     # It's the same counter that train.py already uses for the learning rate schedule.
 
     # ema_max is a percentage cap of how much the teacher keeps of itself during training.
@@ -176,6 +176,61 @@ def ema_update(teacher: torch.nn.Module, student: torch.nn.Module, m: float):
         # Applying the update value returned from ema_momentum to the buffers of teacher and student
         for teacher_b, student_b in zip(teacher.buffers(), student.buffers()):
             teacher_b.copy_(teacher_b * m + (1 - m) * student_b.detach())
+
+def zero_counts(device):
+    # Per-class pixel counters for one log window, one per key of the stats returned by ssl_loss
+    return {key: torch.zeros(NUM_CLASSES, device=device, dtype=torch.long)
+            for key in ("unlabeled", "hard", "soft", "both", "blocked", "labeled")}
+
+class DriftMonitor:
+    # MS-68 step 3: flags a class whose share of the gap pseudo-labels suddenly jumps, so drift shows up during a run.
+    # Shares are measured over windows of `window` iterations. A class is flagged when its share is above `ratio` times
+    # its own median share over the previous `history` windows and above `min_share`, once `warmup` iterations have
+    # passed. The baseline is the class's own history, not its labeled share: the gaps are mostly ground, so soil sits far
+    # above its labeled share all run long. Replayed on MS-60's coverage.jsonl this flags trace at 46k, rock at 87k, sand
+    # at 99k and rover at 116k, and never soil. The same rule runs on "blocked" (gap_exclude), so a guarded run still warns.
+    def __init__(self, start, window=1000, history=10, ratio=2.0, min_share=0.005, warmup=20000):
+        self.window, self.history, self.ratio, self.min_share, self.warmup = window, history, ratio, min_share, warmup
+        self.start = start                                   # first iteration of the open window
+        self.acc = {key: np.zeros(NUM_CLASSES) for key in ("unlabeled", "blocked", "labeled")}
+        self.past = {"gap": [], "blocked": []}               # shares of the last `history` closed windows
+
+    def update(self, done, counts):
+        # counts: per-class lists for one log window (keys of zero_counts). Returns None while the window is still open,
+        # otherwise (shares, alerts) for the window that just closed.
+        for key in self.acc:
+            self.acc[key] += np.asarray(counts.get(key, 0), dtype=float)
+        if done - self.start < self.window:
+            return None
+        acc = self.acc
+        self.start, self.acc = done, {key: np.zeros(NUM_CLASSES) for key in acc}
+        gap_total = acc["unlabeled"].sum()
+        if gap_total == 0:
+            return None
+        shares = {"gap": acc["unlabeled"] / gap_total, "blocked": acc["blocked"] / gap_total,
+                  "labeled": acc["labeled"] / max(acc["labeled"].sum(), 1)}
+        alerts = []
+        for kind, what in (("gap", "of the gap pseudo-labels"), ("blocked", "of gap pixels blocked by gap_exclude")):
+            share, past = shares[kind], self.past[kind]
+            if done >= self.warmup and len(past) == self.history:
+                base = np.median(past, axis=0)
+                for c in np.flatnonzero((share > self.min_share) & (share > self.ratio * base)):
+                    alerts.append(f"drift at iter {done}: {CLASSES[c]} is {100 * share[c]:.2f}% {what}, up from a median "
+                                  f"of {100 * base[c]:.2f}% over the previous {self.history} windows "
+                                  f"(labeled share {100 * shares['labeled'][c]:.2f}%)")
+            past.append(share)
+            del past[:-self.history]
+        return shares, alerts
+
+    def state_dict(self):
+        return {"start": self.start, "acc": {k: v.tolist() for k, v in self.acc.items()},
+                "past": {k: [s.tolist() for s in v] for k, v in self.past.items()}}
+
+    def load_state_dict(self, state):
+        self.start = state["start"]
+        self.acc = {k: np.array(v, dtype=float) for k, v in state["acc"].items()}
+        self.past = {k: [np.array(s, dtype=float) for s in v] for k, v in state["past"].items()}
+
 
 def main():
     # First ~30 lines are copied over from train.py to build the student model
@@ -211,8 +266,9 @@ def main():
     log.info(f"device {device}, amp {use_amp}")
 
     train_loader, val_loader = train.build_loaders(cfg["data"], pin_memory=device.type == "cuda")
-    if cfg['data'].get('train_label_dir'):
-        label_dir = os.path.expanduser(cfg['data']['train_label_dir'])
+    if cfg['data'].get('train_label_dir') or cfg['data'].get('label_dir'):
+        label_dir = resolve_train_label_dir(cfg['data'].get('root') or DATA_ROOT,
+                                            cfg['data'].get('train_label_dir'), cfg['data'].get('label_dir'))
         if not os.path.isdir(label_dir):
             raise FileNotFoundError(f"train_label_dir does not exist: {label_dir}")
         missing = [sample_id for sample_id in train_loader.dataset.ids
@@ -241,8 +297,8 @@ def main():
                                       sam_root=sam_root, root=root, scale_range=cfg['data']['scale_range'],
                                       min_pixels=cfg['ssl']['min_pixels'], sigma=cfg['ssl']['mask_sigma'],
                                       pin_memory=(device.type == "cuda"),
-                                      train_label_dir=(os.path.expanduser(cfg['data']['train_label_dir'])
-                                                       if cfg['data'].get('train_label_dir') else None))
+                                      train_label_dir=cfg['data'].get('train_label_dir'),
+                                      label_dir=cfg['data'].get('label_dir'))
 
     # Building the student and teacher. Teacher should start as a copy of the student and then is
     # updated with the exponentional moving average (EMA)
@@ -292,6 +348,7 @@ def main():
     source_iter = 0
     load_path = last_path if os.path.exists(last_path) else continuation.get("checkpoint")
     saved_reliability = None
+    monitor_state = None
     if load_path:
         ckpt = torch.load(load_path, map_location=device, weights_only=False)
         student.load_state_dict(ckpt["student"])
@@ -307,6 +364,7 @@ def main():
         if ckpt["scaler"]:
             scaler.load_state_dict(ckpt["scaler"])
         if os.path.exists(last_path):
+            monitor_state = ckpt.get("drift_monitor")
             saved_reliability = ckpt.get("pixel_reliability")
             source_iter = ckpt.get("source_iter", 0)
             start_iter, best_t_miou, best_t_iter = ckpt["iter"], ckpt["best_t_miou"], ckpt["best_t_iter"]
@@ -342,6 +400,13 @@ def main():
         anchor.eval()
         del anchor_state
 
+    monitor_cfg = dict(cfg["ssl"].get("drift_monitor") or {})
+    drift_monitor = None
+    if monitor_cfg.pop("enabled", True):
+        drift_monitor = DriftMonitor(start_iter, **monitor_cfg)
+        if monitor_state is not None:
+            drift_monitor.load_state_dict(monitor_state)
+
     max_iters = sched["max_iters"]
     stop_iter = sched["stop_iter"] or max_iters
     if args.stop_after is not None:
@@ -351,10 +416,7 @@ def main():
     batches = train.forever(train_loader)
     student.train()
     loss_sum, window, window_start = torch.zeros((), device=device), 0, time.time()
-    counts = {"unlabeled": torch.zeros((NUM_CLASSES), device=device, dtype=torch.long), "hard": torch.zeros((NUM_CLASSES), device=device, dtype=torch.long), 
-              "soft": torch.zeros((NUM_CLASSES), device=device, dtype=torch.long), "both": torch.zeros((NUM_CLASSES), device=device, dtype=torch.long)}
-    if cfg["ssl"].get("gap_exclude"):
-        counts["blocked"] = torch.zeros(NUM_CLASSES, device=device, dtype=torch.long)
+    counts = zero_counts(device)
     if anchor is not None:
         for key in ("trace_rejected", "trace_rejected_hard", "trace_rejected_soft"):
             counts[key] = torch.zeros(NUM_CLASSES, device=device, dtype=torch.long)
@@ -424,7 +486,7 @@ def main():
             del reference_logits
 
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
-            loss, stats = ssl_loss(student_weak=student(x), student_strong=student(x_strong), teacher_weak=teacher_logits, 
+            loss, stats = ssl_loss(student_weak=student(x), student_strong=student(x_strong), teacher_weak=teacher_logits,
                                    label=y, cfg=cfg['ssl'], label_strong=y_strong,
                                    class_thresholds=class_thresholds, rejection=rejection, reliability=reliability)
         if reliability_module is not None:
@@ -467,7 +529,7 @@ def main():
                 f.write(json.dumps({"iter": done, **cpu_counts}) + "\n")
 
                 for key in cpu_counts:
-                    if key in ("unlabeled", "blocked"):
+                    if key in ("unlabeled", "blocked", "labeled"):
                         continue
                     for i, c in enumerate(CLASSES):
                         if key.startswith("gt_upweighted_"):
@@ -477,7 +539,23 @@ def main():
                             continue
                         share = cpu_counts[key][i] / cpu_counts["unlabeled"][i]
                         writer.add_scalar(f"coverage/{key}/{c}", share, done)
-            
+
+            gap_total = sum(cpu_counts["unlabeled"])
+            for i, c in enumerate(CLASSES):
+                if cpu_counts["blocked"][i] and gap_total:
+                    writer.add_scalar(f"coverage/blocked/{c}", cpu_counts["blocked"][i] / gap_total, done)
+            if drift_monitor is not None:
+                closed = drift_monitor.update(done, cpu_counts)
+                if closed is not None:
+                    shares, alerts = closed
+                    for kind in ("gap", "labeled", "blocked"):
+                        if kind == "blocked" and not shares[kind].any():
+                            continue
+                        for c, value in zip(CLASSES, shares[kind]):
+                            writer.add_scalar(f"drift/{kind}_share/{c}", value, done)
+                    for alert in alerts:
+                        log.warning(alert)
+
             counts = {key: torch.zeros_like(value) for key, value in counts.items()}
             if threshold_manager is not None:
                 thresholds = threshold_manager.thresholds.detach().cpu().tolist()
@@ -502,7 +580,7 @@ def main():
                 torch.save({"model": teacher.state_dict(), "model_cfg": cfg["model"], "iter": done,
                             "source_iter": source_iter, "mIoU": best_t_miou},
                             os.path.join(save_dir, "teacher_best.pth"))
-            
+
             for name in ("mIoU", "mAcc", "aAcc"):
                 writer.add_scalar(f"s_val/{name}", s_metrics[name], done)
                 writer.add_scalar(f"t_val/{name}", t_metrics[name], done)
@@ -536,6 +614,8 @@ def main():
                 checkpoint["method1_thresholds"] = threshold_manager.state_dict()
             if reliability_module is not None:
                 checkpoint["pixel_reliability"] = reliability_module.state_dict()
+            if drift_monitor is not None:
+                checkpoint["drift_monitor"] = drift_monitor.state_dict()
             pending_path = last_path + ".tmp"
             torch.save(checkpoint, pending_path)
             os.replace(pending_path, last_path)

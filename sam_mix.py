@@ -94,15 +94,15 @@ def pick_sam_mask(id_map: torch.Tensor, min_pixels: int):
     # Returns a 0/1 uint8 mask with the same shape as id_map, all zeros if no id qualifies (caller uses CutMix).
     ids, counts = id_map.unique(sorted=True, return_counts=True)
     candidates = ids[(ids > 0) & (counts >= min_pixels)]
-    
+
     if len(candidates) == 0:
         return torch.zeros(id_map.shape, dtype=torch.uint8)
-    
+
     k = random.choice(candidates)
-    
+
     return torch.where(id_map == k, 1, 0).to(torch.uint8)
 
-def mask_transform(mask: torch.Tensor, image: torch.Tensor, raw: torch.Tensor, label: torch.Tensor, 
+def mask_transform(mask: torch.Tensor, image: torch.Tensor, raw: torch.Tensor, label: torch.Tensor,
                    max_angle: float = 30.0, scale_range: tuple[float, float] = (0.75, 1.25), flip_p: float = 0.5,
                    angle: torch.Tensor = None, flip: torch.Tensor = None,
                    scale: torch.Tensor = None):
@@ -185,8 +185,8 @@ def random_box(h: int, w: int, area_range=(0.02, 0.4), ratio_range=(0.3, 1 / 0.3
 
 class SamMixDataset(S5MarsDataset):
     def __init__(self, split, sam_root, transform=None, root=DATA_ROOT, limit=None, min_pixels=260, sigma=2,
-                 train_label_dir=None):
-        super().__init__(split, transform, root, limit, train_label_dir=train_label_dir)
+                 train_label_dir=None, label_dir=None):
+        super().__init__(split, transform, root, limit, train_label_dir=train_label_dir, label_dir=label_dir)
 
         self.sam_root = sam_root
         self.min_pixels = min_pixels
@@ -225,9 +225,9 @@ class SamMixDataset(S5MarsDataset):
         return image, label, sam, self.ids[idx]
 
 def get_mix_loader(batch: int, num_workers: int, sam_root: str, root=DATA_ROOT, scale_range=(0.5, 2.0),
-                   min_pixels: int = 260, sigma: float = 2, pin_memory: bool = False, train_label_dir=None):
+                   min_pixels: int = 260, sigma: float = 2, pin_memory: bool = False, train_label_dir=None, label_dir=None):
     # Train loader for SAM-Mix (sam_root = folder of precomputed masks) or CutMix (sam_root = None: every mask is a
     # random box). Same weak transform and loader settings as data.get_dataloaders; items are (image, label, mask, id).
     dataset = SamMixDataset("train", sam_root, train_transform(scale_range), root, min_pixels=min_pixels,
-                            sigma=sigma, train_label_dir=train_label_dir)
+                            sigma=sigma, train_label_dir=train_label_dir, label_dir=label_dir)
     return DataLoader(dataset, batch_size=batch, num_workers=num_workers, shuffle=True, drop_last=True, pin_memory=pin_memory, persistent_workers=(num_workers > 0))
