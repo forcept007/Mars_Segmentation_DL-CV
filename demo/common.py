@@ -14,7 +14,7 @@ def repo_path(path):
     return path if os.path.isabs(path) else os.path.join(REPO, path)
 
 def load_yaml(name):
-    with open(os.path.join(DEMO_DIR, name)) as f:
+    with open(os.path.join(DEMO_DIR, name), encoding="utf-8") as f:  # Windows defaults to cp1252 (mangles "Lovász")
         return yaml.safe_load(f)
 
 def safe_name(sample_id):
