@@ -1,0 +1,4 @@
+base: ssl_dinov2_method1_updated_40k.yaml
+schedule:
+  stop_iter: 150000
+save_dir: runs/ms34_method1_dinov2_150k

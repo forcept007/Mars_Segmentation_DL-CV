@@ -48,13 +48,14 @@ def build_loaders(cfg, pin_memory):
     root = cfg["root"] or DATA_ROOT
     norm = norm_stats(cfg)
     if cfg["overfit"]:
-        subset = S5MarsDataset("train", eval_transform(512, **norm), root, limit=cfg["overfit"])
+        subset = S5MarsDataset("train", eval_transform(512, **norm), root, limit=cfg["overfit"],
+                               train_label_dir=cfg.get("train_label_dir"), label_dir=cfg.get("label_dir"))
         args = dict(num_workers=cfg["num_workers"], pin_memory=pin_memory, persistent_workers=cfg["num_workers"] > 0)
         return (DataLoader(subset, cfg["batch_size"], shuffle=True, drop_last=True, **args),
                 DataLoader(subset, cfg["eval_batch_size"], **args))
     train_loader, val_loader, _ = get_dataloaders(cfg["batch_size"], cfg["eval_batch_size"], cfg["num_workers"],
-                                                  root, tuple(cfg["scale_range"]), pin_memory, **norm,
-                                                  train_label_dir=cfg.get("train_label_dir", "labels"))
+                                                  root, tuple(cfg["scale_range"]), pin_memory,
+                                                  train_label_dir=cfg.get("train_label_dir"), label_dir=cfg.get("label_dir"), **norm)
     return train_loader, val_loader
 
 def forever(loader):

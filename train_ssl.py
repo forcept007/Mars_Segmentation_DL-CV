@@ -5,6 +5,8 @@ import os
 import random
 import time
 import copy
+import subprocess
+import hashlib
 
 import numpy as np
 import torch
@@ -15,17 +17,20 @@ from torch.utils.tensorboard import SummaryWriter
 import train
 from sam_mix import get_mix_loader, mix_batch
 
-from data import NUM_CLASSES, CLASSES, DATA_ROOT
+from data import NUM_CLASSES, CLASSES, DATA_ROOT, resolve_train_label_dir
 from evaluate import evaluate
 from models import build_model
-from class_adaptive_threshold import ClassAdaptiveThreshold
+from method1 import (ClassAdaptiveThreshold, ConservativeClassThreshold, guard_logits,
+                     trace_conflict_mask, gap_loss_weights, gt_loss_weights,
+                     FrozenPixelReliability, gap_only_weights)
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--config", required=True)
 parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
+parser.add_argument("--stop-after", type=int)
 
 def ssl_loss(student_weak: torch.Tensor, student_strong: torch.Tensor, teacher_weak: torch.Tensor, label: torch.Tensor, cfg,
-             label_strong: torch.Tensor | None = None, class_thresholds=None,):
+             label_strong: torch.Tensor | None = None, class_thresholds=None, rejection=None, reliability=None):
     # label: ground truth for the weak view (L_sup). label_strong: ground truth aligned with the strong view,
     # which differs from label after SAM-Mix/CutMix pastes partner pixels; None means the views share geometry.
     # Converting float16 tensors to float32 for loss computation to avoid NaNs
@@ -46,30 +51,17 @@ def ssl_loss(student_weak: torch.Tensor, student_strong: torch.Tensor, teacher_w
     if unsup_pixels == "all":
         unlabeled = torch.ones_like(unlabeled)
     labeled = label != 255
+    gt_weights = cfg.get("gt_class_weights")
     if labeled.any():
-        L_sup = F.cross_entropy(student_weak, label, ignore_index=255)
+        if gt_weights:
+            weak_ce = F.cross_entropy(student_weak, label, ignore_index=255, reduction="none")
+            L_sup = (weak_ce * gt_loss_weights(label, gt_weights)).sum() / labeled.sum()
+        else:
+            L_sup = F.cross_entropy(student_weak, label, ignore_index=255)
     else:
         L_sup = student_weak.sum() * 0.0
 
-    # MS-68 guard. gap_exclude lists classes that are always fully labeled when they appear (rover in S5Mars), so an
-    # annotation gap (strong-view label 255) is never one of them. On gap pixels the teacher is conditioned on "not these
-    # classes": their logits become -inf, so the hard target is the best remaining class and the soft target is
-    # renormalized without them. Labeled pixels are never changed. "blocked" counts gap pixels whose teacher argmax was
-    # an excluded class, i.e. the pseudo-labels the guard removed. An empty list (the default) changes nothing.
-    num_classes = teacher_weak.shape[1]
-    blocked = torch.zeros(num_classes, dtype=torch.long, device=teacher_weak.device)
-    exclude = cfg.get("gap_exclude") or []
-    if exclude:
-        unknown = [name for name in exclude if name not in CLASSES]
-        if unknown or len(set(exclude)) >= num_classes:
-            raise ValueError(f"gap_exclude must name some, not all, of {CLASSES}; got {exclude}")
-        excluded = torch.zeros(num_classes, dtype=torch.bool, device=teacher_weak.device)
-        excluded[[CLASSES.index(name) for name in exclude]] = True
-        gap = label_strong == 255
-        raw_pseudo = teacher_weak.argmax(dim=1)
-        blocked = torch.bincount(raw_pseudo[gap & excluded[raw_pseudo]], minlength=num_classes)
-        teacher_weak = teacher_weak.masked_fill(gap[:, None] & excluded[None, :, None, None], float("-inf"))
-
+    teacher_weak, blocked = guard_logits(teacher_weak, label_strong, cfg.get("gap_exclude"), CLASSES)
     prob = teacher_weak.softmax(dim=1)
     conf, pseudo = prob.max(dim=1)
 
@@ -80,21 +72,44 @@ def ssl_loss(student_weak: torch.Tensor, student_strong: torch.Tensor, teacher_w
 
     hard_mask = unlabeled & (conf > hard_threshold)
     soft_mask = unlabeled & (conf < cfg["t_soft"])
+    if not cfg.get("pseudo_enabled", True):
+        hard_mask.zero_()
+        soft_mask.zero_()
+    rejection_stats = {}
+    if rejection is not None:
+        rejected = rejection.bool() & (label_strong == 255)
+        for name, mask in (("trace_rejected", rejected), ("trace_rejected_hard", rejected & hard_mask),
+                           ("trace_rejected_soft", rejected & soft_mask)):
+            rejection_stats[name] = torch.bincount(pseudo[mask], minlength=student_weak.shape[1])
+        hard_mask &= ~rejected
+        soft_mask &= ~rejected
     num_pixels = unlabeled.numel()
+    pixel_weights = (gap_loss_weights(pseudo, label_strong, cfg["gap_class_weights"])
+                     if cfg.get("gap_class_weights") else None)
+    if reliability is not None:
+        factor = gap_only_weights(reliability.detach(), label_strong)
+        pixel_weights = factor if pixel_weights is None else pixel_weights * factor
 
     log_p = F.log_softmax(student_strong, dim=1)
 
     target = torch.where(gt_strong, label_strong, pseudo)
     hard = F.nll_loss(log_p, target, reduction='none')
+    if gt_weights:
+        hard = hard * torch.where(gt_strong, gt_loss_weights(label_strong, gt_weights), 1.0)
+    if pixel_weights is not None:
+        hard = hard * pixel_weights
     hard = (hard * (hard_mask | gt_strong)).sum() / num_pixels
 
     soft = -(prob * log_p).sum(dim=1)
+    if pixel_weights is not None:
+        soft = soft * pixel_weights
     soft = (soft * soft_mask).sum() / num_pixels
 
     # Compute the loss
     loss = L_sup + cfg['lambda_u'] * (hard + cfg['lambda_s'] * soft)
 
     # Return the number of pixels per class per label
+    num_classes = teacher_weak.shape[1]
     stats = {"unlabeled": torch.bincount(pseudo[unlabeled], minlength=num_classes),
              "hard": torch.bincount(pseudo[hard_mask], minlength=num_classes),
              "soft": torch.bincount(pseudo[soft_mask], minlength=num_classes),
@@ -102,11 +117,23 @@ def ssl_loss(student_weak: torch.Tensor, student_strong: torch.Tensor, teacher_w
              "blocked": blocked,
              "labeled": torch.bincount(label[labeled], minlength=num_classes)}
 
+    stats.update(rejection_stats)
+    if gt_weights:
+        for name, labels, mask in (("gt_upweighted_weak", label, labeled),
+                                   ("gt_upweighted_strong", label_strong, gt_strong)):
+            selected = mask & (gt_loss_weights(labels, gt_weights) > 1)
+            stats[name] = torch.bincount(labels[selected], minlength=num_classes)
+    if pixel_weights is not None:
+        selected = pixel_weights < 1
+        for name, mask in (("gap_downweighted", selected),
+                           ("gap_downweighted_hard", selected & hard_mask),
+                           ("gap_downweighted_soft", selected & soft_mask)):
+            stats[name] = torch.bincount(pseudo[mask], minlength=num_classes)
     return (loss, stats)
 
 # ms-22 AugIN-σ. Augment Instance Normalization seeks to exchange either the mean
 # or standard deviation between two images, which generates augmented images for
-# more robust training. AugIN-μ exchanges the mean between images while AugIN-σ 
+# more robust training. AugIN-μ exchanges the mean between images while AugIN-σ
 # exchanges the standard deviation. Refer to equation (5) in the paper.
 def augin(x: torch.Tensor, mode: str, eps: float = 1e-6):
     # Set mode for augment instance normalization (sigma in the paper)
@@ -133,7 +160,7 @@ def augin(x: torch.Tensor, mode: str, eps: float = 1e-6):
     raise ValueError(f'Unkown AugIN mode: {mode!r}')
 
 def ema_momentum(iteration: int, ema_max: float = 0.996):
-    # iteration is how many optimizer steps training has taken so far. 
+    # iteration is how many optimizer steps training has taken so far.
     # It's the same counter that train.py already uses for the learning rate schedule.
 
     # ema_max is a percentage cap of how much the teacher keeps of itself during training.
@@ -204,6 +231,7 @@ class DriftMonitor:
         self.acc = {k: np.array(v, dtype=float) for k, v in state["acc"].items()}
         self.past = {k: [np.array(s, dtype=float) for s in v] for k, v in state["past"].items()}
 
+
 def main():
     # First ~30 lines are copied over from train.py to build the student model
     args = parser.parse_args()
@@ -213,8 +241,18 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
                         handlers=[logging.FileHandler(os.path.join(save_dir, "train.log")), logging.StreamHandler()])
     log = logging.getLogger()
-    with open(os.path.join(save_dir, "config.yaml"), "w") as f:
-        yaml.safe_dump(cfg, f, sort_keys=False)
+    config_path = os.path.join(save_dir, "config.yaml")
+    if os.path.exists(config_path):
+        with open(config_path) as f:
+            if yaml.safe_load(f) != cfg:
+                raise RuntimeError(f"Run configuration differs from {config_path}; use a new save_dir")
+    else:
+        if os.path.exists(os.path.join(save_dir, "last.pth")):
+            raise RuntimeError("Checkpoint exists without a locked config.yaml")
+        with open(config_path, "w") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False)
+    git_commit = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+    log.info(f"seed {cfg['seed']} git_commit {git_commit}")
     log.info(json.dumps(cfg))
 
     random.seed(cfg["seed"])
@@ -228,6 +266,16 @@ def main():
     log.info(f"device {device}, amp {use_amp}")
 
     train_loader, val_loader = train.build_loaders(cfg["data"], pin_memory=device.type == "cuda")
+    if cfg['data'].get('train_label_dir') or cfg['data'].get('label_dir'):
+        label_dir = resolve_train_label_dir(cfg['data'].get('root') or DATA_ROOT,
+                                            cfg['data'].get('train_label_dir'), cfg['data'].get('label_dir'))
+        if not os.path.isdir(label_dir):
+            raise FileNotFoundError(f"train_label_dir does not exist: {label_dir}")
+        missing = [sample_id for sample_id in train_loader.dataset.ids
+                   if not os.path.isfile(os.path.join(label_dir, sample_id + '.png'))]
+        if missing:
+            raise FileNotFoundError(f"train_label_dir is incomplete: {len(missing)} train entries missing; "
+                                    f"first: {missing[0]}")
 
     # Load SamMix dataset
     mix = cfg['ssl']['mix']
@@ -247,8 +295,10 @@ def main():
             root = cfg['data']['root']
         train_loader = get_mix_loader(batch=cfg['data']['batch_size'], num_workers=cfg['data']['num_workers'],
                                       sam_root=sam_root, root=root, scale_range=cfg['data']['scale_range'],
-                                      min_pixels=cfg['ssl']['min_pixels'], sigma=cfg['ssl']['mask_sigma'], pin_memory=(device.type == "cuda"),
-                                      label_dir=cfg['data'].get('train_label_dir', 'labels'))
+                                      min_pixels=cfg['ssl']['min_pixels'], sigma=cfg['ssl']['mask_sigma'],
+                                      pin_memory=(device.type == "cuda"),
+                                      train_label_dir=cfg['data'].get('train_label_dir'),
+                                      label_dir=cfg['data'].get('label_dir'))
 
     # Building the student and teacher. Teacher should start as a copy of the student and then is
     # updated with the exponentional moving average (EMA)
@@ -257,10 +307,13 @@ def main():
     teacher.requires_grad_(False)
     teacher.eval()
 
-    # Method 1: Class Adaptive Thresholding for per-class confidence thresholds
     method1_cfg = cfg.get("method1", {})
     method1_enabled = method1_cfg.get("enabled", False)
-    threshold_manager = ClassAdaptiveThreshold(
+    threshold_class = {"original": ClassAdaptiveThreshold,
+                       "conservative": ConservativeClassThreshold}.get(method1_cfg.get("variant", "original"))
+    if method1_enabled and threshold_class is None:
+        raise ValueError(f"Unknown Method 1 variant: {method1_cfg['variant']}")
+    threshold_args = dict(
             num_classes=NUM_CLASSES,
             device=device,
             momentum=method1_cfg["momentum"],
@@ -268,16 +321,22 @@ def main():
             initial_threshold=method1_cfg["initial_threshold"],
             min_threshold=method1_cfg["min_threshold"],
             max_threshold=method1_cfg["max_threshold"],
-        ) if method1_enabled else None
+        ) if method1_enabled else {}
+    if method1_enabled and threshold_class is ConservativeClassThreshold:
+        threshold_args["min_pixels"] = method1_cfg["min_pixels"]
+    threshold_manager = threshold_class(**threshold_args) if method1_enabled else None
 
     optim_cfg, sched = cfg["optim"], cfg["schedule"]
-    if optim_cfg.get("name", "sgd") == "adamw":
-        optimizer = torch.optim.AdamW(student.param_groups(optim_cfg["head_lr_mult"]), lr=optim_cfg["lr"],
-                                      betas=(0.9, 0.999), weight_decay=optim_cfg["weight_decay"])
+    groups = student.param_groups(optim_cfg["head_lr_mult"])
+    optim_name = optim_cfg.get("name", "sgd").lower()
+    if optim_name == "adamw":
+        optimizer = torch.optim.AdamW(groups, lr=optim_cfg["lr"], betas=(0.9, 0.999),
+                                      weight_decay=optim_cfg["weight_decay"])
+    elif optim_name == "sgd":
+        optimizer = torch.optim.SGD(groups, lr=optim_cfg["lr"], momentum=optim_cfg["momentum"],
+                                    weight_decay=optim_cfg["weight_decay"])
     else:
-        optimizer = torch.optim.SGD(student.param_groups(optim_cfg["head_lr_mult"]), lr=optim_cfg["lr"],
-                                    momentum=optim_cfg["momentum"], weight_decay=optim_cfg["weight_decay"])
-
+        raise ValueError(f"Unknown optimizer: {optim_name}")
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     writer = SummaryWriter(os.path.join(save_dir, "tb"))
 
@@ -285,10 +344,13 @@ def main():
     # infused in the training loop
     start_iter, best_t_miou, best_t_iter, best_s_miou, best_s_iter = 0, 0.0, 0, 0.0, 0
     last_path = os.path.join(save_dir, "last.pth")
+    continuation = cfg.get("continuation", {})
+    source_iter = 0
+    load_path = last_path if os.path.exists(last_path) else continuation.get("checkpoint")
+    saved_reliability = None
     monitor_state = None
-    if os.path.exists(last_path):
-        ckpt = torch.load(last_path, map_location=device)
-        monitor_state = ckpt.get("drift_monitor")
+    if load_path:
+        ckpt = torch.load(load_path, map_location=device, weights_only=False)
         student.load_state_dict(ckpt["student"])
         teacher.load_state_dict(ckpt["teacher"])
         optimizer.load_state_dict(ckpt["optimizer"])
@@ -301,13 +363,43 @@ def main():
             threshold_manager.load_state_dict(ckpt["method1_thresholds"])
         if ckpt["scaler"]:
             scaler.load_state_dict(ckpt["scaler"])
-        start_iter, best_t_miou, best_t_iter = ckpt["iter"], ckpt["best_t_miou"], ckpt["best_t_iter"]
-        best_s_miou, best_s_iter = ckpt["best_s_miou"], ckpt["best_s_iter"]
-        log.info(f"resumed from {last_path} at iter {start_iter}, "
-                    f"lr {train.poly_lr(optim_cfg['lr'], start_iter, sched['max_iters'], optim_cfg['poly_power']):.6f}")
+        if os.path.exists(last_path):
+            monitor_state = ckpt.get("drift_monitor")
+            saved_reliability = ckpt.get("pixel_reliability")
+            source_iter = ckpt.get("source_iter", 0)
+            start_iter, best_t_miou, best_t_iter = ckpt["iter"], ckpt["best_t_miou"], ckpt["best_t_iter"]
+            best_s_miou, best_s_iter = ckpt["best_s_miou"], ckpt["best_s_iter"]
+        else:
+            source_iter = ckpt.get("source_iter", 0) + ckpt["iter"]
+            if source_iter != continuation["expected_iter"]:
+                raise ValueError(f"Expected source iteration {continuation['expected_iter']}, got {source_iter}")
+        log.info(f"loaded {load_path}; local iter {start_iter}, source iter {source_iter}, "
+                    f"lr {train.poly_lr(optim_cfg['lr'], start_iter, sched['max_iters'], optim_cfg['poly_power']):.8g}")
+        del ckpt
 
-    # Drift monitor (MS-68): logging only, on unless ssl.drift_monitor.enabled is false; its other keys override the
-    # DriftMonitor defaults. Its state is saved in last.pth so a resumed run keeps its baseline.
+    reliability_cfg = cfg.get("pixel_reliability", {})
+    reliability_module = None
+    if reliability_cfg.get("enabled", False):
+        if cfg.get("trace_filter", {}).get("enabled"):
+            raise ValueError("Reliability experiments require Trace filtering disabled")
+        if os.path.exists(last_path) and saved_reliability is None:
+            raise ValueError("Missing reliability reference in resumed checkpoint")
+        reliability_module = FrozenPixelReliability(teacher, reliability_cfg, saved_reliability)
+    del saved_reliability
+
+    trace_cfg = cfg.get("trace_filter", {})
+    anchor = None
+    if trace_cfg.get("enabled", False):
+        if mix != "cutmix":
+            raise ValueError("Trace filtering currently requires CutMix")
+        anchor = copy.deepcopy(teacher)
+        anchor_state = torch.load(trace_cfg["anchor"], map_location="cpu", weights_only=False)
+        if anchor_state["iter"] != 25000:
+            raise ValueError("Trace anchor must be the 25k checkpoint")
+        anchor.load_state_dict(anchor_state["model"])
+        anchor.eval()
+        del anchor_state
+
     monitor_cfg = dict(cfg["ssl"].get("drift_monitor") or {})
     drift_monitor = None
     if monitor_cfg.pop("enabled", True):
@@ -317,10 +409,25 @@ def main():
 
     max_iters = sched["max_iters"]
     stop_iter = sched["stop_iter"] or max_iters
+    if args.stop_after is not None:
+        if not start_iter <= args.stop_after <= stop_iter:
+            raise ValueError("Runtime stop must lie between the restored step and configured limit")
+        stop_iter = args.stop_after
     batches = train.forever(train_loader)
     student.train()
     loss_sum, window, window_start = torch.zeros((), device=device), 0, time.time()
     counts = zero_counts(device)
+    if anchor is not None:
+        for key in ("trace_rejected", "trace_rejected_hard", "trace_rejected_soft"):
+            counts[key] = torch.zeros(NUM_CLASSES, device=device, dtype=torch.long)
+    if cfg["ssl"].get("gap_class_weights"):
+        for key in ("gap_downweighted", "gap_downweighted_hard", "gap_downweighted_soft"):
+            counts[key] = torch.zeros(NUM_CLASSES, device=device, dtype=torch.long)
+    if cfg["ssl"].get("gt_class_weights"):
+        for key in ("gt_upweighted_weak", "gt_upweighted_strong"):
+            counts[key] = torch.zeros(NUM_CLASSES, device=device, dtype=torch.long)
+    if reliability_module is not None:
+        counts["reliability_sum"] = torch.zeros(NUM_CLASSES, device=device)
     for it in range(start_iter, stop_iter):
         lr = train.poly_lr(optim_cfg["lr"], it, max_iters, optim_cfg["poly_power"])
         for group in optimizer.param_groups:
@@ -329,9 +436,22 @@ def main():
         batch = next(batches)
         x, y = batch[0].to(device), batch[1].to(device)
         x_strong = augin(x, cfg['ssl']['strong_aug'])
+        if it < continuation.get("record_input_steps", 0):
+            digest = hashlib.sha256()
+            for value in (x, y, x_strong, batch[2]):
+                digest.update(value.detach().cpu().contiguous().numpy().tobytes())
+            with open(os.path.join(save_dir, "input_checks.jsonl"), "a") as file:
+                file.write(json.dumps({"iter": it, "sha256": digest.hexdigest()}) + "\n")
 
         with torch.no_grad(), torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
+            if reliability_module is not None:
+                reliability_module.refresh(teacher, it + source_iter)
             teacher_logits = teacher(x)
+            reference_logits = (reliability_module.reference(x) if reliability_module is not None and
+                                reliability_module.active(it + source_iter) else None)
+            rejection = (trace_conflict_mask(anchor, teacher, x, teacher_logits,
+                                             trace_cfg["confidence_threshold"]) & (y == 255)
+                         if anchor is not None else None)
 
         class_thresholds = None
         if threshold_manager is not None:
@@ -343,25 +463,49 @@ def main():
                     prediction=teacher_pred,
                     valid_mask=(y == 255),
                 )
-            if it >= method1_cfg["warmup_iters"]:
+            if it + source_iter >= method1_cfg["warmup_iters"]:
                 class_thresholds = threshold_manager.thresholds.clone()
 
         y_strong = None
+        if reference_logits is not None:
+            teacher_logits = torch.cat((teacher_logits, reference_logits), 1)
+            del reference_logits
         if mix != "none":
             sam = batch[2].to(device)
-            x_strong, teacher_logits, y_strong = mix_batch(x_strong, teacher_logits, y, sam, **transform_args)
+            if rejection is None:
+                x_strong, teacher_logits, y_strong = mix_batch(x_strong, teacher_logits, y, sam, **transform_args)
+            else:
+                x_strong, teacher_logits, y_strong, rejection = mix_batch(
+                    x_strong, teacher_logits, y, sam, rejection=rejection, **transform_args)
+
+        reliability = None
+        if teacher_logits.shape[1] == 2 * NUM_CLASSES:
+            teacher_logits, reference_logits = teacher_logits.split(NUM_CLASSES, 1)
+            reliability = reliability_module.weights(teacher_logits, reference_logits)
+            teacher_logits = teacher_logits.contiguous()
+            del reference_logits
 
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
-            loss, stats = ssl_loss(student_weak=student(x), student_strong=student(x_strong), teacher_weak=teacher_logits, 
-                                   label=y, cfg=cfg['ssl'], label_strong=y_strong, class_thresholds=class_thresholds)
+            loss, stats = ssl_loss(student_weak=student(x), student_strong=student(x_strong), teacher_weak=teacher_logits,
+                                   label=y, cfg=cfg['ssl'], label_strong=y_strong,
+                                   class_thresholds=class_thresholds, rejection=rejection, reliability=reliability)
+        if reliability_module is not None:
+            labels = y if y_strong is None else y_strong
+            guarded, _ = guard_logits(teacher_logits.float(), labels, cfg['ssl'].get('gap_exclude'), CLASSES)
+            pred = guarded.argmax(1)
+            values = torch.ones_like(labels, dtype=torch.float) if reliability is None else reliability
+            stats['reliability_sum'] = torch.bincount(pred[labels == 255], weights=values[labels == 255], minlength=NUM_CLASSES)
+            del guarded, pred, values
 
         optimizer.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
+        if not torch.isfinite(loss):
+            raise FloatingPointError(f"Non-finite loss at iteration {it+1}")
         scaler.step(optimizer)
         scaler.update()
 
         # Update the teacher
-        m = ema_momentum(it, cfg['ssl']['ema_max'])
+        m = ema_momentum(it + source_iter, cfg['ssl']['ema_max'])
         ema_update(teacher, student, m)
 
         loss_sum += loss.detach()
@@ -373,7 +517,7 @@ def main():
         if done % sched["log_interval"] == 0:
             avg_loss = loss_sum.item() / window
             sec_per_iter = (time.time() - window_start) / window
-            log.info(f"iter {done}/{max_iters} loss {avg_loss:.4f} lr {lr:.6f} {sec_per_iter:.2f}s/it "
+            log.info(f"iter {done}/{max_iters} loss {avg_loss:.4f} lr {lr:.8g} {sec_per_iter:.2f}s/it "
                         f"eta {sec_per_iter * (stop_iter - done) / 3600:.1f}h mem {train.gpu_memory_gb(device):.1f}GB")
             writer.add_scalar("train/loss", avg_loss, done)
             writer.add_scalar("train/lr", lr, done)
@@ -382,18 +526,20 @@ def main():
 
             cpu_counts = {key: value.tolist() for key, value in counts.items()}
             with open(os.path.join(save_dir, "coverage.jsonl"), "a") as f:
-                f.write(json.dumps({"iter": done, "unlabeled": cpu_counts["unlabeled"], "hard":
-                                    cpu_counts["hard"], "soft": cpu_counts["soft"],
-                                    "both": cpu_counts["both"], "blocked": cpu_counts["blocked"],
-                                    "labeled": cpu_counts["labeled"]}) + "\n")
+                f.write(json.dumps({"iter": done, **cpu_counts}) + "\n")
 
-            for key in ("hard", "soft", "both"):
-                for i, c in enumerate(CLASSES):
-                    if cpu_counts["unlabeled"][i] == 0:
+                for key in cpu_counts:
+                    if key in ("unlabeled", "blocked", "labeled"):
                         continue
-                    share = cpu_counts[key][i] / cpu_counts["unlabeled"][i]
-                    writer.add_scalar(f"coverage/{key}/{c}", share, done)
-            # Guarded runs: share of all counted gap pixels whose teacher argmax was an excluded class
+                    for i, c in enumerate(CLASSES):
+                        if key.startswith("gt_upweighted_"):
+                            writer.add_scalar(f"supervision/{key}/{c}", cpu_counts[key][i], done)
+                            continue
+                        if cpu_counts["unlabeled"][i] == 0:
+                            continue
+                        share = cpu_counts[key][i] / cpu_counts["unlabeled"][i]
+                        writer.add_scalar(f"coverage/{key}/{c}", share, done)
+
             gap_total = sum(cpu_counts["unlabeled"])
             for i, c in enumerate(CLASSES):
                 if cpu_counts["blocked"][i] and gap_total:
@@ -410,10 +556,10 @@ def main():
                     for alert in alerts:
                         log.warning(alert)
 
-            counts = zero_counts(device)
+            counts = {key: torch.zeros_like(value) for key, value in counts.items()}
             if threshold_manager is not None:
                 thresholds = threshold_manager.thresholds.detach().cpu().tolist()
-                active = it >= method1_cfg["warmup_iters"]
+                active = it + source_iter >= method1_cfg["warmup_iters"]
                 for class_name, tau in zip(CLASSES, thresholds):
                     writer.add_scalar(f"method1/threshold/{class_name}", tau, done,)
                 with open(os.path.join(save_dir, "thresholds.jsonl"), "a") as f:
@@ -425,14 +571,16 @@ def main():
 
             if s_metrics["mIoU"] > best_s_miou:
                 best_s_miou, best_s_iter = s_metrics["mIoU"], done
-                torch.save({"model": student.state_dict(), "model_cfg": cfg["model"], "iter": done, "mIoU": best_s_miou},
+                torch.save({"model": student.state_dict(), "model_cfg": cfg["model"], "iter": done,
+                            "source_iter": source_iter, "mIoU": best_s_miou},
                             os.path.join(save_dir, "student_best.pth"))
 
             if t_metrics["mIoU"] > best_t_miou:
                 best_t_miou, best_t_iter = t_metrics["mIoU"], done
-                torch.save({"model": teacher.state_dict(), "model_cfg": cfg["model"], "iter": done, "mIoU": best_t_miou},
+                torch.save({"model": teacher.state_dict(), "model_cfg": cfg["model"], "iter": done,
+                            "source_iter": source_iter, "mIoU": best_t_miou},
                             os.path.join(save_dir, "teacher_best.pth"))
-            
+
             for name in ("mIoU", "mAcc", "aAcc"):
                 writer.add_scalar(f"s_val/{name}", s_metrics[name], done)
                 writer.add_scalar(f"t_val/{name}", t_metrics[name], done)
@@ -455,13 +603,22 @@ def main():
 
         if done % sched["save_interval"] == 0 or done % sched["eval_interval"] == 0 or done == stop_iter:
             checkpoint = {"student": student.state_dict(), "teacher": teacher.state_dict(), "optimizer": optimizer.state_dict(), "scaler": scaler.state_dict(),
-                        "model_cfg": cfg["model"], "iter": done, "best_s_miou": best_s_miou, "best_s_iter": best_s_iter, 
+                        "model_cfg": cfg["model"], "data_cfg": cfg["data"], "git_commit": git_commit,
+                        "seed": cfg["seed"], "iter": done, "source_iter": source_iter,
+                        "best_s_miou": best_s_miou, "best_s_iter": best_s_iter,
                         "best_t_miou": best_t_miou, "best_t_iter": best_t_iter}
+            if cfg.get("pixel_reliability") is not None:
+                checkpoint["runtime"] = {"peak_allocated_gib": torch.cuda.max_memory_allocated()/2**30 if device.type == 'cuda' else 0,
+                                         "peak_reserved_gib": torch.cuda.max_memory_reserved()/2**30 if device.type == 'cuda' else 0}
             if threshold_manager is not None:
                 checkpoint["method1_thresholds"] = threshold_manager.state_dict()
+            if reliability_module is not None:
+                checkpoint["pixel_reliability"] = reliability_module.state_dict()
             if drift_monitor is not None:
                 checkpoint["drift_monitor"] = drift_monitor.state_dict()
-            torch.save(checkpoint, last_path)
+            pending_path = last_path + ".tmp"
+            torch.save(checkpoint, pending_path)
+            os.replace(pending_path, last_path)
             window_start = time.time()
 
     writer.close()

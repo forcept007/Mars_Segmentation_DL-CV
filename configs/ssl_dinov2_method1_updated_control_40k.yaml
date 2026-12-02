@@ -1,0 +1,4 @@
+base: ssl_dinov2_method1_updated_40k.yaml
+reliability_protocol:
+  apply: false
+save_dir: runs/ms34_method1_dinov2_control_40k

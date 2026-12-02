@@ -53,20 +53,48 @@ def eval_transform(crop=1024, mean=IMAGENET_MEAN, std=IMAGENET_STD):
     ])
 
 # https://docs.pytorch.org/tutorials/beginner/basics/data_tutorial.html
+def resolve_train_label_dir(root, train_label_dir=None, label_dir=None):
+    root = os.path.abspath(os.path.expanduser(os.fspath(root)))
+
+    def resolve(value):
+        if value is None or os.fspath(value) == "":
+            return None
+        value = os.path.expandvars(os.path.expanduser(os.fspath(value)))
+        if os.path.isabs(value):
+            return os.path.normpath(value)
+        under_root = os.path.abspath(os.path.join(root, value))
+        from_cwd = os.path.abspath(value)
+        if os.path.isdir(under_root) and os.path.isdir(from_cwd):
+            if not os.path.samefile(under_root, from_cwd):
+                raise ValueError(f"Ambiguous label directory {value!r}; use an absolute path")
+        return from_cwd if os.path.isdir(from_cwd) and not os.path.isdir(under_root) else under_root
+
+    canonical, alias = resolve(train_label_dir), resolve(label_dir)
+    if canonical is not None and alias is not None:
+        if os.path.normcase(os.path.realpath(canonical)) != os.path.normcase(os.path.realpath(alias)):
+            raise ValueError("train_label_dir and label_dir refer to different directories")
+    return canonical if canonical is not None else alias
+
+
 class S5MarsDataset(Dataset):
-    def __init__(self, split, transform=None, root=DATA_ROOT, limit=None, label_dir="labels"):
+    def __init__(self, split, transform=None, root=DATA_ROOT, limit=None, train_label_dir=None, label_dir=None):
         with open(os.path.join(root, "split", split + ".json")) as f:
             self.ids = json.load(f)[:limit]  # e.g. "easy/0271MR..._DXXX"
         self.root = root
         self.transform = transform
-        self.label_dir = label_dir  # e.g. labels_samfill_rho0.8 for SAM gap-filled train labels
+        self.train_label_dir = resolve_train_label_dir(root, train_label_dir, label_dir) if split == "train" else None
+        self.label_dir = self.train_label_dir or "labels"
+
+    def label_path(self, idx):
+        label_root = self.train_label_dir or os.path.join(self.root, "labels")
+        return os.path.join(label_root, self.ids[idx] + ".png")
 
     def __len__(self):
         return len(self.ids)
 
     def __getitem__(self, idx):
         img_path = os.path.join(self.root, "images", self.ids[idx] + ".jpg")
-        mask_path = os.path.join(self.root, self.label_dir, self.ids[idx] + ".png")
+        mask_path = self.label_path(idx)
 
         # debug with claude
         image = tv_tensors.Image(decode_image(img_path, mode=ImageReadMode.RGB))           # (3,H,W) uint8
@@ -78,9 +106,9 @@ class S5MarsDataset(Dataset):
 
 def get_dataloaders(batch: int = 8, eval_batch: int = 4, num_workers: int = 4, root=DATA_ROOT,
                     scale_range=(0.5, 2.0), pin_memory=False, eval_crop=1024,
-                    mean=IMAGENET_MEAN, std=IMAGENET_STD, train_label_dir="labels"):
+                    mean=IMAGENET_MEAN, std=IMAGENET_STD, train_label_dir=None, label_dir=None):
     training_data = S5MarsDataset("train", train_transform(scale_range, mean=mean, std=std), root,
-                                  label_dir=train_label_dir)
+                                  train_label_dir=train_label_dir, label_dir=label_dir)
     val_data = S5MarsDataset("val", eval_transform(eval_crop, mean, std), root)
     test_data = S5MarsDataset("test", eval_transform(eval_crop, mean, std), root)
 
