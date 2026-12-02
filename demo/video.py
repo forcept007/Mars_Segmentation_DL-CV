@@ -131,4 +131,4 @@ def status_summary(meta):
     n = len(meta["status"])
     chips = "".join(f'<span style="background:rgb{STATUS_COLORS[s]};color:white;padding:4px 12px;border-radius:999px;'
                     f'white-space:nowrap;font-weight:600">{s} · {c} frames ({100 * c / n:.0f}%)</span>' for s, c in counts.items())
-    return f"<div style='display:flex;flex-wrap:wrap;gap:8px;font-size:14px;margin-bottom:8px'>{chips}</div>"
+    return f"<div style='display:flex;flex-wrap:wrap;gap:8px;font-size:17px;margin-bottom:8px'>{chips}</div>"

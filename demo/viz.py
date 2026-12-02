@@ -73,7 +73,7 @@ def legend_html(areas=None, visible=None):
         chips.append(f'<span style="display:inline-flex;align-items:center;gap:4px;margin:2px 8px 2px 0;'
                      f'opacity:{0.35 if faded else 1}"><span style="width:12px;height:12px;border-radius:2px;'
                      f'background:{color};display:inline-block"></span>{name}{share}</span>')
-    return '<div style="display:flex;flex-wrap:wrap;font-size:14px">' + "".join(chips) + "</div>"
+    return '<div style="display:flex;flex-wrap:wrap;font-size:17px">' + "".join(chips) + "</div>"
 
 def annotations(mask):
     # (boolean mask, class name) pairs for gr.AnnotatedImage
@@ -87,7 +87,7 @@ def inspect_html(x, y, rows, gt=None):
         parts.append(f"<div>Ground truth: <b>{CLASSES[g] if g < NUM_CLASSES else 'unlabelled'}</b></div>")
     for label, top in rows:
         bars = "".join(
-            f'<div style="display:flex;align-items:center;gap:6px;font-size:13px">'
+            f'<div style="display:flex;align-items:center;gap:6px;font-size:16px">'
             f'<span style="width:64px">{CLASSES[c]}</span>'
             f'<span style="height:10px;width:{max(p * 160, 2):.0f}px;background:{PALETTE[c]};border-radius:2px"></span>'
             f"<span>{100 * p:.1f}%</span></div>" for c, p in top)

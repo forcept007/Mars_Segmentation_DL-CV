@@ -37,6 +37,7 @@ THEME = gr.themes.Base(
     secondary_hue=gr.themes.colors.amber,
     neutral_hue=gr.themes.colors.stone,
     radius_size=gr.themes.sizes.radius_md,
+    text_size=gr.themes.sizes.text_lg,  # presentation: readable from the back of a classroom
     font=(gr.themes.GoogleFont("Inter"), "ui-sans-serif", "system-ui", "sans-serif"),
 ).set(
     body_background_fill="#f7f4f0",
@@ -68,45 +69,45 @@ footer { display: none !important; }
 .hero { padding: 26px 30px; border-radius: 14px; margin-bottom: 6px; border: 1px solid #f0d9c8;
         background: radial-gradient(1100px 260px at 0% 0%, rgba(217,98,43,.22), transparent 62%),
                     linear-gradient(135deg, #fff4ec 0%, #ffffff 70%); }
-.hero h1 { font-size: 34px; font-weight: 800; margin: 0; letter-spacing: -.5px; color: #1f2228; }
-.hero p { margin: 6px 0 0; color: #5d5f66; font-size: 15px; }
+.hero h1 { font-size: 40px; font-weight: 800; margin: 0; letter-spacing: -.5px; color: #1f2228; }
+.hero p { margin: 6px 0 0; color: #5d5f66; font-size: 18px; }
 .pills { margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
-.pill { font-size: 12.5px; padding: 4px 10px; border-radius: 999px; background: #ffffff;
+.pill { font-size: 15px; padding: 4px 10px; border-radius: 999px; background: #ffffff;
         border: 1px solid #ecdccf; color: #3a3d45; }
 .pill b { color: #c4551f; }
-.tab-nav button, button[role="tab"] { font-size: 16px !important; font-weight: 600 !important; padding: 10px 18px !important; }
-.intro { color: #4d5058; font-size: 15px; margin: 4px 2px 10px; }
+.tab-nav button, button[role="tab"] { font-size: 19px !important; font-weight: 600 !important; padding: 10px 18px !important; }
+.intro { color: #4d5058; font-size: 18px; margin: 4px 2px 10px; }
 .intro b { color: #c4551f; }
 .card { background: #ffffff; border: 1px solid #e8e2db; border-radius: 12px; padding: 16px 18px; }
-.stat-label { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #8a8178; }
-.stat-value { font-size: 40px; font-weight: 800; color: #1f2228; line-height: 1.1; }
-.stat-sub { font-size: 13px; color: #6b6f7a; margin-top: 2px; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; color: #3a3d45; }
+.stat-label { font-size: 15px; text-transform: uppercase; letter-spacing: .08em; color: #8a8178; }
+.stat-value { font-size: 44px; font-weight: 800; color: #1f2228; line-height: 1.1; }
+.stat-sub { font-size: 16px; color: #6b6f7a; margin-top: 2px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 16px; color: #3a3d45; }
 .chip { padding: 3px 9px; border-radius: 999px; background: #f4f0eb; border: 1px solid #e6ddd3; }
 .chip.accent { background: #fde9dd; border-color: #f2b896; color: #a8461a; }
 .score { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center; }
 .score .side { background: #ffffff; border: 1px solid #e8e2db; border-radius: 14px; padding: 14px; text-align: center; }
 .score .side.lead { border-color: #d9622b; box-shadow: 0 0 0 1px rgba(217,98,43,.35) inset; background: #fff7f1; }
-.score .num { font-size: 52px; font-weight: 800; color: #1f2228; line-height: 1; }
-.score .who { font-size: 13px; color: #6b6f7a; margin-top: 6px; text-transform: uppercase; letter-spacing: .08em; }
+.score .num { font-size: 56px; font-weight: 800; color: #1f2228; line-height: 1; }
+.score .who { font-size: 16px; color: #6b6f7a; margin-top: 6px; text-transform: uppercase; letter-spacing: .08em; }
 .score .vs { color: #a49a90; font-weight: 700; }
-.verdict { border-radius: 12px; padding: 14px 16px; background: #ffffff; border: 1px solid #e8e2db; font-size: 15px; }
-.verdict .truth { font-size: 22px; font-weight: 800; color: #1f2228; margin-bottom: 6px; }
+.verdict { border-radius: 12px; padding: 14px 16px; background: #ffffff; border: 1px solid #e8e2db; font-size: 18px; }
+.verdict .truth { font-size: 26px; font-weight: 800; color: #1f2228; margin-bottom: 6px; }
 .ok { color: #1f9d55; } .no { color: #d64545; }
-.guess label { font-size: 16px !important; padding: 10px 16px !important; }
+.guess label { font-size: 19px !important; padding: 10px 16px !important; }
 .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 4px; }
-.stats-row .stat-value { font-size: 30px; }
+.stats-row .stat-value { font-size: 34px; }
 .class-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
 .class-card { background: #ffffff; border: 1px solid #e8e2db; border-radius: 12px; overflow: hidden; }
 .class-card img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; }
 .class-card .body { padding: 10px 12px 12px; }
-.class-card .name { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; color: #1f2228; }
+.class-card .name { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 19px; color: #1f2228; }
 .class-card .swatch { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
-.class-card .desc { font-size: 13px; color: #5d5f66; margin: 4px 0 8px; min-height: 34px; }
+.class-card .desc { font-size: 16px; color: #5d5f66; margin: 4px 0 8px; min-height: 40px; }
 .class-card .bar { height: 6px; background: #f1ece6; border-radius: 999px; overflow: hidden; }
 .class-card .bar span { display: block; height: 100%; }
-.class-card .nums { display: flex; justify-content: space-between; font-size: 12px; color: #6b6f7a; margin-top: 6px; }
-.section-title { font-size: 18px; font-weight: 700; color: #1f2228; margin: 18px 2px 8px; }
+.class-card .nums { display: flex; justify-content: space-between; font-size: 15px; color: #6b6f7a; margin-top: 6px; }
+.section-title { font-size: 22px; font-weight: 700; color: #1f2228; margin: 18px 2px 8px; }
 """
 
 FORCE_LIGHT = """
@@ -193,7 +194,7 @@ def build_app(predictor):
                       "with nine terrain classes. Every model in this demo was trained on it.")
                 gr.HTML('<div class="stats-row">'
                         + stat_card("Images", f"{n_images:,}", "Curiosity Mastcam, left and right camera")
-                        + stat_card("Image size", "1200×1200", "training cropped 512×512 <br>validation and test images center-cropped to 1024×1024")
+                        + stat_card("Image size", "1200×1200", "training cropped: 512×512<br><br>val & test center-cropped: 1024×1024")
                         + stat_card("Classes", str(NUM_CLASSES), "terrain and rover parts")
                         + stat_card("Split", f"{split_n['train']:,} / {split_n['val']} / {split_n['test']}",
                                     "train / validation / test")
@@ -577,12 +578,13 @@ def build_app(predictor):
                         for i in range(NUM_CLASSES):
                             for j in range(NUM_CLASSES):
                                 if pct[i, j] >= 1:
-                                    ax.text(j, i, f"{pct[i, j]:.0f}", ha="center", va="center", fontsize=9,
+                                    ax.text(j, i, f"{pct[i, j]:.0f}", ha="center", va="center", fontsize=12,
                                             color="#ffffff" if pct[i, j] > 55 else "#2b2e35")
                         ax.set_xticks(range(NUM_CLASSES), CLASSES, rotation=45, ha="right")
                         ax.set_yticks(range(NUM_CLASSES), CLASSES)
-                        ax.set_xlabel("predicted"); ax.set_ylabel("ground truth")
-                        ax.set_title(registry[name].label, fontsize=12)
+                        ax.set_xlabel("predicted", fontsize=14); ax.set_ylabel("ground truth", fontsize=14)
+                        ax.tick_params(labelsize=13)
+                        ax.set_title(registry[name].label, fontsize=16)
                         for spine in ax.spines.values():
                             spine.set_visible(False)
                         fig.tight_layout()
@@ -644,7 +646,7 @@ def build_app(predictor):
                 app.load(story_frame, [story_sample, step], [story_img, story_text, story_plot])
 
             # ---------------- Checkpoints (debugging) ----------------
-            with gr.Tab("🛠 Checkpoints"):
+            with gr.Tab("🛠 Checkpoints", visible=False):
                 missing = [registry[n].label for n in ordered() if not registry[n].available]
                 gr.Markdown("Debugging only. The other tabs list just the models whose checkpoint is on disk."
                             + (f"\n\nNo checkpoint (hidden elsewhere): {', '.join(missing)}." if missing else "")
