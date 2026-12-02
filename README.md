@@ -16,7 +16,7 @@ uv run -m demo.app
 ```
 
 **Checkpoints.** Copy the `.pth` files into `demo/checkpoints/` using the names in `demo/models.yaml`
-(e.g. `dinov2_vitb14_short.pth`, `baseline_r50_full_1xHeadLR.pth`, `ssl_v4_student_best.pth`). Anything else in
+(e.g. `lovasz_dinov2_vits14_short.pth`, `baseline_r50_full_1xHeadLR.pth`, `ssl_v4_last.pth`). Anything else in
 `demo/checkpoints/` or `runs/<run>/best.pth` is picked up automatically, and the *Checkpoints* tab loads any path.
 Missing checkpoints run as clearly marked placeholders (random-weight ResNet-50) so the UI still works.
 DINOv2 models need the `facebookresearch/dinov2` hub code once (internet, or set `DINOV2_HUB_DIR` to a local clone).

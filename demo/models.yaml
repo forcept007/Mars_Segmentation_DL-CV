@@ -4,6 +4,11 @@
 checkpoint_dirs: [demo/checkpoints, runs]
 
 models:
+  lovasz_dinov2_vits14_short:
+    label: DINOv2 ViT-S + Lovász
+    checkpoint: demo/checkpoints/lovasz_dinov2_vits14_short.pth
+    metrics: results/lovasz_dinov2_vits14_short/test/metrics.json
+    note: "Method 4 (branch lovasz-dinov2): DINOv2 ViT-S/14 fine-tuned 40k with cross-entropy + Lovász-softmax (an IoU surrogate that weights every class equally). Best test mIoU so far, biggest gains on rock and hole."
   dinov2_vitb14_short:
     label: DINOv2 ViT-B/14
     checkpoint: demo/checkpoints/dinov2_vitb14_short.pth
@@ -53,7 +58,7 @@ models:
     note: B1 without random rescale augmentation.
 
 # Models listed first in the dropdowns; the first one is the default on every tab (Compare's model B is the second).
-headline: [ssl_v4_student, baseline_r50_full_1xHeadLR, dinov2_vitb14_short]
+headline: [lovasz_dinov2_vits14_short, ssl_v4_student, baseline_r50_full_1xHeadLR, dinov2_vitb14_short]
 
 # Order for the "Project Story" slider.
 evolution:
@@ -65,9 +70,10 @@ evolution:
   - baseline_r50_full_1xHeadLR
   - ssl_v4_student
   - dinov2_vitb14_short
+  - lovasz_dinov2_vits14_short
 
 # Model whose test confusion matrix decides how often each class shows up in the quiz.
-quiz_model: ssl_v4_student
+quiz_model: lovasz_dinov2_vits14_short
 
 # Rule-based terrain-hazard badge on the near field (bottom part of each view), fractions of labelled pixels.
 traversability:
