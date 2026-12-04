@@ -538,8 +538,7 @@ def build_app(predictor):
 
             # ---------------- Results ----------------
             with gr.Tab("📊 Results"):
-                intro("Test-set scores (1024 center crop, 800 images) of our best model and the ResNet-50 baseline, "
-                      "from <code>results/</code>.")
+                intro("Test-set scores (1024 center crop, 800 images) of our best model and the ResNet-50 baseline")
                 results_models = [n for n in ("lovasz_dinov2_vits14_short", "baseline_r50_full_1xHeadLR")
                                   if n in registry.entries and registry[n].metrics]
                 rows = []
