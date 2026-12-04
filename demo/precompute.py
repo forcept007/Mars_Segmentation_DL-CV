@@ -27,7 +27,8 @@ if __name__ == "__main__":
     names = args.models or [n for n, e in registry.entries.items() if e.available or args.include_placeholders]
     print(f"device {predictor.device}, models: {', '.join(names) or 'none (no checkpoints found)'}")
 
-    questions = quiz.load_or_build(quiz.confusion_path(registry[registry.cfg["quiz_model"]]))
+    questions = quiz.load_or_build(quiz.confusion_path(registry[registry.cfg["quiz_model"]]),
+                                   picks=registry.cfg.get("quiz_questions"))
     dataset.load_or_compute()
     sample_ids = [s["id"] for s in samples["samples"]] + sorted({q["id"] for q in questions})
 

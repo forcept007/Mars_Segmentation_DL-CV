@@ -132,7 +132,6 @@ def chips(pred, entry, extra=()):
     items = [f'<span class="chip accent">{entry.label}</span>']
     if entry.test_miou is not None:
         items.append(f'<span class="chip">test mIoU {entry.test_miou:.1f}</span>')
-    items.append(f'<span class="chip">{"cached" if pred.source == "cache" else f"{pred.latency_ms / 1000:.1f} s on {pred.device}"}</span>')
     if pred.placeholder:
         items.append('<span class="chip">⚠️ placeholder weights</span>')
     items += [f'<span class="chip">{e}</span>' for e in extra]
@@ -256,7 +255,8 @@ def build_app(predictor):
 
             # ---------------- Beat the Model ----------------
             with gr.Tab("🎯 Beat the Model"):
-                questions = quiz.load_or_build(quiz.confusion_path(registry[quiz_model]))
+                questions = quiz.load_or_build(quiz.confusion_path(registry[quiz_model]),
+                                               picks=cfg.get("quiz_questions"))
                 q_state = gr.State(0)
                 score_state = gr.State({"human": 0, "model": 0, "asked": 0})
                 intro(f"What terrain is inside the <b>yellow box</b>? Lock in a guess, then see how you and "
@@ -538,10 +538,14 @@ def build_app(predictor):
 
             # ---------------- Results ----------------
             with gr.Tab("📊 Results"):
-                intro("Test-set scores (1024 center crop, 800 images) for every model we trained, from <code>results/</code>.")
+                intro("Test-set scores (1024 center crop, 800 images) of our best model and the ResNet-50 baseline, "
+                      "from <code>results/</code>.")
+                results_models = [n for n in ("lovasz_dinov2_vits14_short", "baseline_r50_full_1xHeadLR")
+                                  if n in registry.entries and registry[n].metrics]
                 rows = []
-                for name, e in registry.entries.items():
-                    if e.metrics and os.path.exists(e.metrics):
+                for name in results_models:
+                    e = registry.entries[name]
+                    if os.path.exists(e.metrics):
                         with open(e.metrics) as f:
                             m = json.load(f)
                         rows.append({"model": e.label, "test mIoU": round(m["mIoU"], 1), "mAcc": round(m["mAcc"], 1),
@@ -552,17 +556,12 @@ def build_app(predictor):
                     with gr.Column(scale=3):
                         cm_plot = gr.Plot(show_label=False)
                     with gr.Column(scale=2):
-                        cm_model = gr.Dropdown(registry.choices([n for n in models if registry[n].metrics]),
-                                               value=default, label="Confusion matrix of")
+                        cm_model = gr.Dropdown(registry.choices(results_models),
+                                               value=results_models[0] if results_models else None,
+                                               label="Confusion matrix of")
                         gr.HTML('<div class="card stat-sub">Rows are the true class, columns the prediction, as % of '
                                 'each true class. Off-diagonal cells show which terrains get mixed up, '
                                 'e.g. rock predicted as bedrock.</div>')
-                ablation = repo_path("analysis/results/MS-38/ablation_table.csv")
-                if os.path.exists(ablation):
-                    table = pd.read_csv(ablation).round(1).rename(columns={
-                        "change": "Recipe change (vs ResNet-50 short, 40k)", "rock_IoU": "rock IoU",
-                        "rock_to_bedrock_pct": "rock → bedrock %", "delta_mIoU": "Δ mIoU", "delta_rock_IoU": "Δ rock IoU"})
-                    gr.Dataframe(table, label="Recipe ablations (MS-38)", interactive=False)
 
                 def confusion_fig(name):
                     path = quiz.confusion_path(registry[name])

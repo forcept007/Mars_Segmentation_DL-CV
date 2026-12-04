@@ -65,7 +65,20 @@ def build(confusion_path, n=24, seed=0, split="test", root=DATA_ROOT):
                           "options": options_for(k, cm)})
     return questions
 
-def load_or_build(confusion_path, n=24, seed=0):
+def curated(confusion_path, picks, size=PATCH):
+    # hand-picked windows [{id, x, y}]; the answer is the majority ground-truth class inside the box
+    _, cm = class_weights(confusion_path)
+    questions = []
+    for p in picks:
+        x, y = int(p["x"]), int(p["y"])
+        gt = load_gt(p["id"], CROP)[y:y + size, x:x + size]
+        k = int(np.bincount(gt[gt != IGNORE_INDEX].ravel(), minlength=len(CLASSES)).argmax())
+        questions.append({"id": p["id"], "x": x, "y": y, "size": size, "gt": k, "options": options_for(k, cm)})
+    return questions
+
+def load_or_build(confusion_path, n=24, seed=0, picks=None):
+    if picks:
+        return curated(confusion_path, picks)
     if os.path.exists(QUIZ_PATH):
         with open(QUIZ_PATH) as f:
             cached = json.load(f)

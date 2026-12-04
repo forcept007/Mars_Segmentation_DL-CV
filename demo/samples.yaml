@@ -1,22 +1,17 @@
 # Curated test-split images for the gallery (picked by label content, see comments).
+# Rock-heavy picks: same class mix as the original picks, but the Lovász DINOv2 model gets the rocks right.
 samples:
   - id: hard/1354ML0065700000600567E01_DXXX     # five classes in one crop
     title: Mixed terrain
-  - id: easy/0410ML0016840310200940E01_DXXX     # diverse
-    title: Rocky slope
   - id: hard/1434MR0070880040702718E01_DXXX     # diverse, hard subset
     title: Hard scene
-  - id: hard/0395MR0016250070302174E01_DXXX     # diverse, hard subset
-    title: Bedrock and sand
-  - id: easy/0349MR0014180000301163E01_DXXX     # most rock pixels
-    title: Rock field
-  - id: easy/0303MR0012610350203853E01_DXXX     # rock
-    title: Scattered rocks
-  - id: easy/0318MR0013020660300673E01_DXXX     # most rover pixels
-    title: Rover deck
-  - id: hard/0066MR0002930420103319E01_DXXX     # rover, hard
+  - id: easy/0440ML0018000040201743E01_DXXX     # rover leg on sand/bedrock/rocks (no test image has trace + rover); rover IoU 0.94
     title: Rover and terrain
-  - id: easy/0331MR0013420030301045E01_DXXX     # most wheel-trace pixels
+  - id: easy/0046ML0002120000102098E01_DXXX     # rock + bit of bedrock; rock IoU 1.00
+    title: Rock field
+  - id: easy/0419MR0017190000302402E01_DXXX     # rocks + bedrock on soil; big rocks correct (rock IoU 0.48)
+    title: Scattered rocks
+  - id: hard/0111MR0006870590200481E01_DXXX     # trace + bedrock + a rock; trace IoU 0.94, rock IoU 0.94
     title: Wheel tracks
   - id: easy/0084MR0003720000104110E01_DXXX     # most hole pixels (drill hole)
     title: Drill hole

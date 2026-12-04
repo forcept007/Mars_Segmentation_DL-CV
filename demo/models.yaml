@@ -75,6 +75,16 @@ evolution:
 # Model whose test confusion matrix decides how often each class shows up in the quiz.
 quiz_model: lovasz_dinov2_vits14_short
 
+# Hand-picked "Beat the Model" patches, shown in this order (1024 center crop, 160 px box at x, y).
+# The answer and options come from the ground truth and the quiz model's confusion matrix.
+# Leave empty to fall back to the random, confusion-weighted quiz.
+quiz_questions:
+  - {id: easy/0313MR0012860670300069E01_DXXX, x: 240, y: 480}   # soil in a rock's shadow
+  - {id: hard/0748MR0032220000403523E01_DXXX, x: 480, y: 720}   # sand dune below bedrock
+  - {id: easy/0079MR0005910420104002E01_DXXX, x: 640, y: 240}   # blurry rock (model says bedrock)
+  - {id: hard/0631MR0026080360401666E01_DXXX, x: 720, y: 160}   # layered bedrock
+  - {id: easy/0331MR0013420050301047E01_DXXX, x: 560, y: 320}   # rover trace (model gets it right)
+
 # Rule-based terrain-hazard badge on the near field (bottom part of each view), fractions of labelled pixels.
 traversability:
   near_field: 0.5          # bottom fraction of the image that counts as "near ground"
